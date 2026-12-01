@@ -32,3 +32,23 @@ export function getWavDurationSec(base64: string): number {
   }
   return 5;
 }
+
+export function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
+export async function fetchWavAsBase64(url: string): Promise<string> {
+  const res = await fetch(url);
+  if (!res.ok) {
+    throw new Error(`Unable to load audio clip (${res.status}).`);
+  }
+  const buf = await res.arrayBuffer();
+  return arrayBufferToBase64(buf);
+}

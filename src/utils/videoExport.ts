@@ -51,6 +51,10 @@ export async function exportFullFilmVideo(params: {
     }
   }
 
+  if (typeof MediaRecorder === 'undefined' || typeof canvas.captureStream !== 'function') {
+    throw new Error('Video export is not supported in this browser.');
+  }
+
   const videoStream = canvas.captureStream(30);
   const combinedStream = new MediaStream([
     ...videoStream.getVideoTracks(),
@@ -61,13 +65,19 @@ export async function exportFullFilmVideo(params: {
     'video/webm;codecs=vp9,opus',
     'video/webm;codecs=vp8,opus',
     'video/webm',
+    'video/mp4;codecs=avc1,mp4a.40.2',
+    'video/mp4',
   ];
-  const selectedMime = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || 'video/webm';
+  const selectedMime = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m));
 
-  const recorder = new MediaRecorder(combinedStream, {
-    mimeType: selectedMime,
-    videoBitsPerSecond: 3_500_000,
-  });
+  const recorder = selectedMime
+    ? new MediaRecorder(combinedStream, {
+        mimeType: selectedMime,
+        videoBitsPerSecond: 3_500_000,
+      })
+    : new MediaRecorder(combinedStream, {
+        videoBitsPerSecond: 3_500_000,
+      });
 
   const chunks: BlobPart[] = [];
   recorder.ondataavailable = (e) => {
@@ -88,7 +98,7 @@ export async function exportFullFilmVideo(params: {
     recorder.onstop = () => {
       osc.stop();
       audioCtx.close().catch(() => {});
-      resolve(new Blob(chunks, { type: selectedMime }));
+      resolve(new Blob(chunks, { type: selectedMime || recorder.mimeType || 'video/webm' }));
     };
 
     const startAudioTime = audioCtx.currentTime + 0.08;

@@ -18,7 +18,7 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
   }
 
   try {
-    const apiKey = process.env.GEMINI_API_KEY;
+    const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
     if (!apiKey) {
       return res.status(400).json({
         error: 'GEMINI_API_KEY is not configured on the server.',

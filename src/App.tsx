@@ -6,7 +6,7 @@ import {
   DEFAULT_STORYBOARD,
 } from './data/presets';
 import { AnimationStyle, BeatClipAudio, BeatKey, SceneConfig, StoryboardBeat } from './types';
-import { getWavDurationSec } from './utils/audio';
+import { fetchWavAsBase64, getWavDurationSec } from './utils/audio';
 import { exportFullFilmVideo } from './utils/videoExport';
 import { VocabularyPage } from './components/VocabularyPage';
 import { Step4Video } from './components/Step4Video';
@@ -24,6 +24,17 @@ export default function App() {
   const [isExporting, setIsExporting] = useState(false);
   const [exportPercent, setExportPercent] = useState(0);
   const [exportError, setExportError] = useState<string | null>(null);
+
+  const loadBundledBeatAudio = async (beat: StoryboardBeat): Promise<BeatClipAudio> => {
+    const audioBase64 = await fetchWavAsBase64(`/audio/${beat.id}.wav`);
+    return {
+      beatId: beat.id,
+      audioBase64,
+      mimeType: 'audio/wav',
+      durationSec: getWavDurationSec(audioBase64),
+      spokenText: beat.englishLines,
+    };
+  };
 
   const generateBeatTts = async (
     beat: StoryboardBeat,
@@ -72,10 +83,24 @@ export default function App() {
       const clip = await generateBeatTts(beat, { force: Boolean(audioMap[beat.id]) });
       setAudioMap((prev) => ({ ...prev, [beat.id]: clip }));
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Voice generation unavailable.';
-      setAudioNotice(
-        `${msg} Browser English voice will play automatically during video playback.`
-      );
+      if (audioMap[beat.id]?.audioBase64) {
+        const msg = err instanceof Error ? err.message : '';
+        if (msg.includes('GEMINI_API_KEY')) {
+          setAudioNotice(
+            'Built-in Gemini English voice is active. To generate new variations on Vercel, add GEMINI_API_KEY in Vercel Environment Variables.'
+          );
+        }
+        return;
+      }
+      try {
+        const bundled = await loadBundledBeatAudio(beat);
+        setAudioMap((prev) => ({ ...prev, [beat.id]: bundled }));
+      } catch {
+        const msg = err instanceof Error ? err.message : 'Voice generation unavailable.';
+        setAudioNotice(
+          `${msg} Browser English voice will play automatically during video playback.`
+        );
+      }
     } finally {
       setGeneratingAudioBeatId(null);
     }
@@ -97,19 +122,69 @@ export default function App() {
         }
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Voice generation unavailable.';
-      setAudioNotice(
-        `${msg} Browser English voice will play automatically during video playback.`
-      );
+      // Fallback silently to bundled Gemini WAV clips so Vercel works without GEMINI_API_KEY errors
+      let bundledLoaded = 0;
+      for (const beat of DEFAULT_STORYBOARD) {
+        if (audioMap[beat.id]?.audioBase64) {
+          bundledLoaded++;
+          continue;
+        }
+        try {
+          const bundled = await loadBundledBeatAudio(beat);
+          setAudioMap((prev) => ({ ...prev, [beat.id]: bundled }));
+          bundledLoaded++;
+        } catch {
+          // ignore if static file missing
+        }
+      }
+
+      if (forceRegenerate && bundledLoaded === DEFAULT_STORYBOARD.length) {
+        const msg = err instanceof Error ? err.message : '';
+        if (msg.includes('GEMINI_API_KEY')) {
+          setAudioNotice(
+            'Built-in Gemini English voices are already active. To regenerate live on Vercel, add GEMINI_API_KEY in Vercel Environment Variables.'
+          );
+        }
+      } else if (bundledLoaded < DEFAULT_STORYBOARD.length) {
+        const msg = err instanceof Error ? err.message : 'Voice generation unavailable.';
+        setAudioNotice(
+          `${msg} Browser English voice will play automatically during video playback.`
+        );
+      }
     } finally {
       setGeneratingAudioBeatId(null);
       setIsGeneratingAllAudio(false);
     }
   };
 
-  // Preload Gemini TTS voiceovers in the background while viewing vocabulary page
+  // Load bundled Gemini TTS voiceovers immediately on mount (works on Vercel with zero API key errors)
   useEffect(() => {
-    void handleGenerateAllAudio();
+    let cancelled = false;
+    (async () => {
+      const entries = await Promise.all(
+        DEFAULT_STORYBOARD.map(async (beat) => {
+          try {
+            const clip = await loadBundledBeatAudio(beat);
+            return [beat.id, clip] as const;
+          } catch {
+            return null;
+          }
+        })
+      );
+      if (cancelled) return;
+      const loaded: Partial<Record<BeatKey, BeatClipAudio>> = {};
+      for (const entry of entries) {
+        if (entry) loaded[entry[0]] = entry[1];
+      }
+      if (Object.keys(loaded).length === DEFAULT_STORYBOARD.length) {
+        setAudioMap(loaded);
+      } else {
+        void handleGenerateAllAudio();
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const handleStyleChange = (style: AnimationStyle) => {
@@ -134,10 +209,11 @@ export default function App() {
         authorName: 'Dahyun',
         onProgress: (pct) => setExportPercent(pct),
       });
+      const ext = blob.type.includes('mp4') ? 'mp4' : 'webm';
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = 'the-night-before-the-exam.webm';
+      a.download = `the-night-before-the-exam.${ext}`;
       document.body.appendChild(a);
       a.click();
       a.remove();

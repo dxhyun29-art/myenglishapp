@@ -134,16 +134,53 @@ export const FilmCanvasPlayer: React.FC<FilmCanvasPlayerProps> = ({
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       audioCtxRef.current = new AudioCtx();
     }
+    const ctx = audioCtxRef.current;
     if (!gainNodeRef.current) {
-      gainNodeRef.current = audioCtxRef.current.createGain();
+      gainNodeRef.current = ctx.createGain();
       gainNodeRef.current.gain.value = isMuted ? 0 : 1;
-      gainNodeRef.current.connect(audioCtxRef.current.destination);
+      gainNodeRef.current.connect(ctx.destination);
     }
-    if (audioCtxRef.current.state === 'suspended') {
-      await audioCtxRef.current.resume();
+    if (ctx.state === 'suspended') {
+      await ctx.resume();
     }
-    return audioCtxRef.current;
+    // Silent 1-sample unlock so iPad/iOS Safari allows scheduled playback across all 4 scenes
+    try {
+      const silent = ctx.createBuffer(1, 1, 22050);
+      const src = ctx.createBufferSource();
+      src.buffer = silent;
+      src.connect(gainNodeRef.current);
+      src.start(0);
+    } catch {
+      // ignore unlock error
+    }
+    return ctx;
   }
+
+  // Pre-decode loaded clips whenever audioMap updates and AudioContext is ready
+  useEffect(() => {
+    const ctx = audioCtxRef.current;
+    if (!ctx) return;
+    let cancelled = false;
+    (async () => {
+      for (const beat of beats) {
+        const clip = audioMap[beat.id];
+        if (!clip?.audioBase64) continue;
+        const cacheKey = `${beat.id}:${clip.audioBase64.slice(0, 32)}:${clip.audioBase64.length}`;
+        if (decodedCacheRef.current[cacheKey]) continue;
+        try {
+          const buf = await decodeAudioBase64(ctx, clip.audioBase64);
+          if (!cancelled) {
+            decodedCacheRef.current[cacheKey] = buf;
+          }
+        } catch {
+          // ignore pre-decode failure
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [audioMap, beats]);
 
   function speakWithBrowserFallback(beat: StoryboardBeat) {
     if (isMuted || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
@@ -287,7 +324,20 @@ export const FilmCanvasPlayer: React.FC<FilmCanvasPlayerProps> = ({
       return;
     }
 
-    await ensureAudioContext();
+    const ctx = await ensureAudioContext();
+    // Pre-decode remaining beats in the background right after user tap unlocks AudioContext
+    for (const beat of selectedBeats) {
+      const clip = audioMap[beat.id];
+      if (!clip?.audioBase64) continue;
+      const cacheKey = `${beat.id}:${clip.audioBase64.slice(0, 32)}:${clip.audioBase64.length}`;
+      if (!decodedCacheRef.current[cacheKey]) {
+        decodeAudioBase64(ctx, clip.audioBase64)
+          .then((buf) => {
+            decodedCacheRef.current[cacheKey] = buf;
+          })
+          .catch(() => {});
+      }
+    }
     let startAt = currentTimeRef.current;
     if (startAt >= maxTime - 0.1) {
       startAt = minTime;
